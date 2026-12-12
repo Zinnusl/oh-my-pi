@@ -32,7 +32,7 @@ use crate::{task, utils::clamp_u32};
 
 /// Characters a long tool result keeps from each end in returned records.
 const RESULT_EDGE: usize = 500;
-/// Characters a long string argument keeps from each end in returned records.
+/// Characters kept at each end of the first oversized argument in a preview.
 const ARGUMENT_EDGE: usize = 2000;
 /// Characters of reasoning a call keeps, from its end: the part nearest the
 /// call.
@@ -117,9 +117,10 @@ pub struct TranscriptCall {
 	pub at:           f64,
 	pub call_id:      String,
 	pub tool:         String,
-	/// Arguments as a JSON object; strings longer than 4,003 characters keep
-	/// their first and last 2,000.
-	pub args:         String,
+	/// Whole arguments as JSON, absent when only a preview is available.
+	pub args:         Option<String>,
+	/// Display text only: the first oversized string, or a JSON excerpt if decoding failed.
+	pub args_preview: Option<String>,
 	/// Result text; longer than 1,003 characters keeps its first and last 500.
 	pub result:       Option<String>,
 	/// UTF-16 length of the whole result text.
@@ -1033,12 +1034,18 @@ fn reasoning_text(texts: &[Utterance<'_>], anchor: usize) -> String {
 }
 
 fn call_output(file: u32, row: &CallRow<'_>, texts: &[Utterance<'_>]) -> TranscriptCall {
-	let mut args = row
-		.call
-		.args
-		.and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok())
-		.unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-	cut_strings(&mut args);
+	let raw = row.call.args.map_or("{}", RawValue::get);
+	let (args, args_preview) = if raw.len() <= 2 * ARGUMENT_EDGE {
+		(Some(raw.to_owned()), None)
+	} else {
+		match serde_json::from_str::<Value>(raw) {
+			Ok(value) => match argument_preview(&value) {
+				Some(preview) => (None, Some(preview)),
+				None => (Some(raw.to_owned()), None),
+			},
+			Err(_) => (None, Some(excerpt(raw, ARGUMENT_EDGE).into_owned())),
+		}
+	};
 	let outcome = row.outcome.as_ref();
 	TranscriptCall {
 		file,
@@ -1046,7 +1053,8 @@ fn call_output(file: u32, row: &CallRow<'_>, texts: &[Utterance<'_>]) -> Transcr
 		at: row.call.at as f64,
 		call_id: row.call.call_id.to_string(),
 		tool: row.call.tool.to_string(),
-		args: args.to_string(),
+		args,
+		args_preview,
 		result: outcome.map(|outcome| excerpt(&outcome.text, RESULT_EDGE).into_owned()),
 		result_chars: outcome.map(|outcome| clamp_u32(outcome.text.encode_utf16().count() as u64)),
 		is_error: outcome.map(|outcome| outcome.is_error),
@@ -1172,17 +1180,15 @@ fn tail(text: &str, chars: usize) -> Cow<'_, str> {
 	}
 }
 
-/// `value` with every string inside cut by [`excerpt`] at [`ARGUMENT_EDGE`].
-fn cut_strings(value: &mut Value) {
+fn argument_preview(value: &Value) -> Option<String> {
 	match value {
-		Value::String(text) => {
-			if let Cow::Owned(cut) = excerpt(text, ARGUMENT_EDGE) {
-				*text = cut;
-			}
+		Value::String(text) => match excerpt(text, ARGUMENT_EDGE) {
+			Cow::Owned(cut) => Some(cut),
+			Cow::Borrowed(_) => None,
 		},
-		Value::Array(items) => items.iter_mut().for_each(cut_strings),
-		Value::Object(fields) => fields.values_mut().for_each(cut_strings),
-		_ => {},
+		Value::Array(items) => items.iter().find_map(argument_preview),
+		Value::Object(fields) => fields.values().find_map(argument_preview),
+		_ => None,
 	}
 }
 

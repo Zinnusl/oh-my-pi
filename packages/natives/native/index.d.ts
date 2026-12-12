@@ -5494,11 +5494,10 @@ export interface TranscriptCall {
   at: number
   callId: string
   tool: string
-  /**
-   * Arguments as a JSON object; strings longer than 4,003 characters keep
-   * their first and last 2,000.
-   */
-  args: string
+  /** Whole arguments as JSON, absent when only a preview is available. */
+  args?: string
+  /** Display text only: the first oversized string, or a JSON excerpt if decoding failed. */
+  argsPreview?: string
   /** Result text; longer than 1,003 characters keeps its first and last 500. */
   result?: string
   /** UTF-16 length of the whole result text. */

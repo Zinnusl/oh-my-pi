@@ -51,7 +51,8 @@ export interface ArchiveCall extends ArchiveOrigin {
 	entry: string | null;
 	callId: string;
 	tool: string;
-	args: Record<string, unknown>;
+	args: Record<string, unknown> | null;
+	argsPreview: string | null;
 	/** `null` until the result exists. */
 	result: string | null;
 	resultChars: number | null;
@@ -135,7 +136,8 @@ export async function archiveCalls(
 		entry: call.entry ?? null,
 		callId: call.callId,
 		tool: call.tool,
-		args: parseCallArgs(call.args),
+		args: call.args === undefined ? null : parseCallArgs(call.args),
+		argsPreview: call.argsPreview ?? null,
 		result: call.result ?? null,
 		resultChars: call.resultChars ?? null,
 		isError: call.isError ?? null,
@@ -151,7 +153,9 @@ export async function archiveCalls(
 		call => {
 			const facts = [originLabel(call, scope), call.at ? ago(call.at) : "undated", call.tool];
 			if (call.isError) facts.push("error");
-			const lines = [`- ${facts.join(" · ")}`, `  ${previewLine(primaryArgument(call.args), PREVIEW_WIDTH)}`];
+			if (call.args === null) facts.push("preview only; use archive.messages for full arguments");
+			const argument = call.args === null ? (call.argsPreview ?? "") : primaryArgument(call.args);
+			const lines = [`- ${facts.join(" · ")}`, `  ${previewLine(argument, PREVIEW_WIDTH)}`];
 			if (call.result !== null) lines.push(`  → ${previewLine(call.result, PREVIEW_WIDTH)}`);
 			return lines;
 		},

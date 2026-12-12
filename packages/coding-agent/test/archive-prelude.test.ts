@@ -371,6 +371,32 @@ describe("archive activity", () => {
 		expect(read.result?.endsWith("TAIL")).toBe(true);
 	});
 
+	it("keeps a clipped patch out of executable arguments and recovers it whole by call ID", async () => {
+		const id = `patch-${crypto.randomUUID()}`;
+		const literal = `${"x".repeat(2000)}\n…\n${"y".repeat(2000)}`;
+		const input = `*** Begin Patch\n${"left".repeat(600)}\nkeep this line\n${"right".repeat(600)}\n*** End Patch`;
+		writeTranscript(sessionFile(app, id), id, app, [
+			assistant(at(20), [toolCall("literal", "write", { content: literal })]),
+			assistant(at(21), [toolCall("patch", "edit", { input })]),
+			assistant(at(22), [toolCall("batch", "task", { tasks: [{ task: input }] })]),
+			...Array.from({ length: 21 }, (_, i) => assistant(at(23 + i), [toolCall(`later-${i}`, "read", { path: "a" })])),
+		]);
+		const calls = await call<ArchiveCall[]>({ action: "calls", match: "keep this line" });
+		expect(callIds(calls)).toEqual(["batch", "patch"]);
+		for (const found of calls) {
+			expect(found.args).toBeNull();
+			expect(found.argsPreview).toContain("*** Begin Patch");
+			expect(found.argsPreview).toContain("*** End Patch");
+			expect(found.argsPreview).not.toContain("keep this line");
+		}
+		const patch = calls[1];
+		const whole = await call<ArchiveMessage[]>({ action: "messages", id: patch.file, kinds: ["call"], limit: 10000 });
+		expect(whole.find(record => record.callId === patch.callId)?.args).toEqual({ input });
+		const [write] = await call<ArchiveCall[]>({ action: "calls", tool: "write", since: at(20) });
+		expect(write.args).toEqual({ content: literal });
+		expect(write.argsPreview).toBeNull();
+	});
+
 	it("filters calls by tool, argument and result regexes, failure, and window", async () => {
 		const cases: Array<[Record<string, unknown>, string[]]> = [
 			[{ tool: "bash" }, ["c3", "c1"]],
